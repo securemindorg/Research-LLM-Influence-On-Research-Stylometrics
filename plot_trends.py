@@ -26,23 +26,22 @@ Usage:
 """
 
 import argparse
-import logging
 import math
-import os
-import sys
-import warnings
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+import warnings
 
+from matplotlib.lines import Line2D
+import matplotlib.pyplot as plt
+import matplotlib.ticker as mticker
 import numpy as np
 import pandas as pd
 
 # Headless-safe Matplotlib backend
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.dates as mdates
-import matplotlib.pyplot as plt
-import matplotlib.ticker as mticker
 
 try:
     from scipy import stats as scipy_stats
@@ -53,7 +52,7 @@ warnings.filterwarnings("ignore", category=RuntimeWarning)
 
 
 # ---------------------------------------------------------------------------
-# Plot Styling & Metric Registry
+# Plot Styling, Milestones & Metric Registry
 # ---------------------------------------------------------------------------
 
 PALETTE = {
@@ -69,8 +68,53 @@ PALETTE = {
 }
 
 DISCIPLINE_COLORS = [
-    "#1f77b4", "#d95f02", "#1b9e77", "#7570b3",
-    "#e7298a", "#66a61e", "#e6ab02", "#a6761d",
+    "#1f77b4",
+    "#d95f02",
+    "#1b9e77",
+    "#7570b3",
+    "#e7298a",
+    "#66a61e",
+    "#e6ab02",
+    "#a6761d",
+]
+
+# Default vertical-line milestones (YYYY-MM)
+DEFAULT_MILESTONES: List[Dict[str, str]] = [
+    {
+        "key": "grammarly_release",
+        "label": "Grammarly Release",
+        "date": "2009-07",
+        "color": "#00838f",
+        "linestyle": "-.",
+    },
+    {
+        "key": "grammarly_adoption",
+        "label": "Grammarly Wide Adoption",
+        "date": "2016-01",
+        "color": "#00695c",
+        "linestyle": "--",
+    },
+    {
+        "key": "writelatex_release",
+        "label": "WriteLaTeX Release",
+        "date": "2014-01",
+        "color": "#8e24aa",
+        "linestyle": ":",
+    },
+    {
+        "key": "overleaf_release",
+        "label": "Overleaf Launch",
+        "date": "2018-09",
+        "color": "#5e35b1",
+        "linestyle": "-.",
+    },
+    {
+        "key": "claude_code_release",
+        "label": "Claude Code 1st Release",
+        "date": "2025-02",
+        "color": "#ef6c00",
+        "linestyle": "--",
+    },
 ]
 
 # Human-readable labels for metrics
@@ -178,48 +222,197 @@ def configure_matplotlib(dpi: int = 180) -> None:
     )
 
 
-# Section placeholders filled below
+def build_milestones(args: Optional[argparse.Namespace] = None) -> List[Dict[str, Any]]:
+    """Return parsed milestone definitions with Timestamp objects."""
+    if args is not None and getattr(args, "no_milestones", False):
+        return []
+
+    overrides = {
+        "grammarly_release": getattr(args, "grammarly_release", None) if args else None,
+        "grammarly_adoption": getattr(args, "grammarly_adoption", None) if args else None,
+        "writelatex_release": getattr(args, "writelatex_date", None) if args else None,
+        "overleaf_release": getattr(args, "overleaf_date", None) if args else None,
+        "claude_code_release": getattr(args, "claude_code_date", None) if args else None,
+    }
+
+    parsed: List[Dict[str, Any]] = []
+    for item in DEFAULT_MILESTONES:
+        date_str = overrides.get(item["key"]) or item["date"]
+        try:
+            ts = pd.to_datetime(str(date_str)[:7], format="%Y-%m")
+        except Exception:
+            continue
+        parsed.append(
+            {
+                **item,
+                "date_str": ts.strftime("%Y-%m"),
+                "ts": ts,
+            }
+        )
+    return parsed
+
+
+def milestone_legend_handles(
+    milestones: Optional[Sequence[Dict[str, Any]]] = None,
+    cutoff_ts: Optional[pd.Timestamp] = None,
+) -> List[Line2D]:
+    """Build legend handles for all vertical milestone lines (and optional cutoff)."""
+    handles: List[Line2D] = []
+    if cutoff_ts is not None:
+        handles.append(
+            Line2D(
+                [0],
+                [0],
+                color=PALETTE["cutoff"],
+                linestyle="--",
+                linewidth=1.4,
+                label=f"Cutoff ({cutoff_ts.strftime('%Y-%m')})",
+            )
+        )
+    if milestones:
+        for ms in milestones:
+            handles.append(
+                Line2D(
+                    [0],
+                    [0],
+                    color=ms["color"],
+                    linestyle=ms["linestyle"],
+                    linewidth=1.35,
+                    alpha=0.9,
+                    label=f"{ms['label']} ({ms['date_str']})",
+                )
+            )
+    return handles
+
+
+def _attach_figure_milestone_key(
+    fig: plt.Figure,
+    milestones: Optional[Sequence[Dict[str, Any]]] = None,
+    cutoff_ts: Optional[pd.Timestamp] = None,
+) -> None:
+    """Attach a clean key/legend for vertical milestone lines well below bottom axis labels."""
+    handles = milestone_legend_handles(milestones=milestones, cutoff_ts=cutoff_ts)
+    if not handles:
+        return
+    fig.legend(
+        handles=handles,
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.04),
+        ncol=min(len(handles), 3),
+        fontsize=11,
+        frameon=True,
+        facecolor="white",
+        edgecolor="#cccccc",
+        title="Vertical Line Key (Milestones & Cutoff)",
+        title_fontsize=13.0,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Data Loading, Filtering, Aggregation & Statistical Testing
 # ---------------------------------------------------------------------------
 
 NUMERIC_METRICS_PASS1 = [
-    "pub_year", "pub_month", "page_count", "char_count", "word_count",
-    "sentence_count", "alpha_char_ratio", "digit_char_ratio", "symbol_char_ratio",
-    "non_ascii_ratio", "single_char_token_ratio", "avg_sentence_length",
-    "sentence_length_std", "sentence_length_median", "sentence_length_iqr",
-    "avg_word_length", "avg_syllables_per_word", "complex_word_ratio",
-    "fre", "fkgl", "cli", "fog", "mattr_100", "yules_k", "hapax_ratio",
-    "shannon_char_entropy", "shannon_word_entropy", "passive_sentence_count",
-    "passive_voice_ratio", "first_person_plural_per_1k",
-    "first_person_singular_per_1k", "hedging_per_1k", "booster_per_1k",
-    "dash_per_1k", "semicolon_per_1k", "colon_per_1k", "paren_per_1k",
-    "llm_excess_words_per_1k", "control_words_per_1k",
-    "abstract_word_count", "abstract_sentence_count",
-    "abstract_avg_sentence_length", "abstract_fre", "abstract_fkgl",
-    "abstract_mattr_100", "abstract_passive_ratio",
-    "author_count", "has_code_url", "code_url_count", "has_appendix",
-    "has_acknowledgments", "has_limitations_or_ethics",
-    "figure_mention_count", "table_mention_count",
-    "ref_count", "doi_count", "arxiv_ref_count",
-    "ref_future_year_flags", "ref_malformed_doi_flags",
-    "ref_min_year", "ref_median_year", "ref_max_year", "ref_mean_age",
+    "pub_year",
+    "pub_month",
+    "page_count",
+    "char_count",
+    "word_count",
+    "sentence_count",
+    "alpha_char_ratio",
+    "digit_char_ratio",
+    "symbol_char_ratio",
+    "non_ascii_ratio",
+    "single_char_token_ratio",
+    "avg_sentence_length",
+    "sentence_length_std",
+    "sentence_length_median",
+    "sentence_length_iqr",
+    "avg_word_length",
+    "avg_syllables_per_word",
+    "complex_word_ratio",
+    "fre",
+    "fkgl",
+    "cli",
+    "fog",
+    "mattr_100",
+    "yules_k",
+    "hapax_ratio",
+    "shannon_char_entropy",
+    "shannon_word_entropy",
+    "passive_sentence_count",
+    "passive_voice_ratio",
+    "first_person_plural_per_1k",
+    "first_person_singular_per_1k",
+    "hedging_per_1k",
+    "booster_per_1k",
+    "dash_per_1k",
+    "semicolon_per_1k",
+    "colon_per_1k",
+    "paren_per_1k",
+    "llm_excess_words_per_1k",
+    "control_words_per_1k",
+    "abstract_word_count",
+    "abstract_sentence_count",
+    "abstract_avg_sentence_length",
+    "abstract_fre",
+    "abstract_fkgl",
+    "abstract_mattr_100",
+    "abstract_passive_ratio",
+    "author_count",
+    "has_code_url",
+    "code_url_count",
+    "has_appendix",
+    "has_acknowledgments",
+    "has_limitations_or_ethics",
+    "figure_mention_count",
+    "table_mention_count",
+    "ref_count",
+    "doi_count",
+    "arxiv_ref_count",
+    "ref_future_year_flags",
+    "ref_malformed_doi_flags",
+    "ref_min_year",
+    "ref_median_year",
+    "ref_max_year",
+    "ref_mean_age",
 ]
 
 NUMERIC_METRICS_PASS2 = [
-    "pub_year", "ref_count", "dois_checked", "dois_valid", "dois_invalid",
-    "dois_error", "doi_valid_rate", "arxiv_refs_checked", "arxiv_refs_valid",
-    "arxiv_refs_invalid", "arxiv_refs_error", "arxiv_valid_rate",
-    "entries_checked", "entries_verified", "entries_unverified",
-    "entries_error", "entry_verified_rate", "total_checked", "total_valid",
-    "total_invalid", "total_error", "ref_validity_rate", "ref_invalid_rate",
-    "has_any_invalid_ref", "has_multiple_invalid_refs", "mean_match_score",
+    "pub_year",
+    "ref_count",
+    "dois_checked",
+    "dois_valid",
+    "dois_invalid",
+    "dois_error",
+    "doi_valid_rate",
+    "arxiv_refs_checked",
+    "arxiv_refs_valid",
+    "arxiv_refs_invalid",
+    "arxiv_refs_error",
+    "arxiv_valid_rate",
+    "entries_checked",
+    "entries_verified",
+    "entries_unverified",
+    "entries_error",
+    "entry_verified_rate",
+    "total_checked",
+    "total_valid",
+    "total_invalid",
+    "total_error",
+    "ref_validity_rate",
+    "ref_invalid_rate",
+    "has_any_invalid_ref",
+    "has_multiple_invalid_refs",
+    "mean_match_score",
 ]
 
 
 def parse_pub_month_ts(series: pd.Series) -> pd.Series:
     """Convert YYYY-MM strings to pandas Timestamp (1st of each month)."""
-    return pd.to_datetime(series.astype(str).str.slice(0, 7), format="%Y-%m", errors="coerce")
+    return pd.to_datetime(
+        series.astype(str).str.slice(0, 7), format="%Y-%m", errors="coerce"
+    )
 
 
 def _clean_numeric_columns(df: pd.DataFrame, cols: Sequence[str]) -> pd.DataFrame:
@@ -273,7 +466,6 @@ def load_pass1_csv(
     if "alpha_char_ratio" in df.columns and min_alpha_ratio > 0:
         df = df[df["alpha_char_ratio"] >= min_alpha_ratio]
 
-    # Normalize discipline group labels
     if "arxiv_primary_group" in df.columns:
         df["arxiv_primary_group"] = (
             df["arxiv_primary_group"]
@@ -288,7 +480,6 @@ def load_pass1_csv(
     df["month_ts"] = parse_pub_month_ts(df["pub_date"])
     df = _apply_date_and_group_filters(df, start_date, end_date, groups)
 
-    # Guard against extreme OCR/garbage outliers in readability metrics while preserving real values
     if "fre" in df.columns:
         df.loc[(df["fre"] < -150) | (df["fre"] > 130), "fre"] = np.nan
     if "fkgl" in df.columns:
@@ -348,7 +539,8 @@ def join_pass1_and_pass2(df1: pd.DataFrame, df2: pd.DataFrame) -> pd.DataFrame:
     """Inner-join Pass 1 and Pass 2 DataFrames on (archive_name, member_name) or arxiv_id."""
     p2_unique_cols = [c for c in df2.columns if c not in df1.columns]
     if {"archive_name", "member_name"}.issubset(df1.columns) and {
-        "archive_name", "member_name"
+        "archive_name",
+        "member_name",
     }.issubset(df2.columns):
         merged = pd.merge(
             df1,
@@ -435,19 +627,22 @@ def compute_before_after_stats(
         sd_pre, sd_post = float(np.std(pre, ddof=1)), float(np.std(post, ddof=1))
         med_pre, med_post = float(np.median(pre)), float(np.median(post))
         diff = mean_post - mean_pre
-        pct_change = (100.0 * diff / abs(mean_pre)) if abs(mean_pre) > 1e-9 else np.nan
-
-        # Pooled SD and Cohen's d
-        pooled_var = (((n_pre - 1) * sd_pre ** 2) + ((n_post - 1) * sd_post ** 2)) / max(
-            1, n_pre + n_post - 2
+        pct_change = (
+            (100.0 * diff / abs(mean_pre)) if abs(mean_pre) > 1e-9 else np.nan
         )
+
+        pooled_var = (
+            ((n_pre - 1) * sd_pre**2) + ((n_post - 1) * sd_post**2)
+        ) / max(1, n_pre + n_post - 2)
         pooled_sd = math.sqrt(max(pooled_var, 1e-12))
         cohens_d = diff / pooled_sd
-        se_d = math.sqrt((n_pre + n_post) / (n_pre * n_post) + (cohens_d ** 2) / (2 * (n_pre + n_post)))
+        se_d = math.sqrt(
+            (n_pre + n_post) / (n_pre * n_post)
+            + (cohens_d**2) / (2 * (n_pre + n_post))
+        )
         d_ci_low = cohens_d - 1.96 * se_d
         d_ci_high = cohens_d + 1.96 * se_d
 
-        # Welch's t-test & Mann-Whitney U
         t_stat = p_welch = u_p = np.nan
         if scipy_stats is not None:
             try:
@@ -457,23 +652,35 @@ def compute_before_after_stats(
             except Exception:
                 pass
             try:
-                # Subsample very large arrays for Mann-Whitney speed while preserving precision
                 rng = np.random.default_rng(42)
-                pre_s = pre if n_pre <= 50000 else rng.choice(pre, 50000, replace=False)
-                post_s = post if n_post <= 50000 else rng.choice(post, 50000, replace=False)
-                u_res = scipy_stats.mannwhitneyu(post_s, pre_s, alternative="two-sided")
+                pre_s = (
+                    pre if n_pre <= 50000 else rng.choice(pre, 50000, replace=False)
+                )
+                post_s = (
+                    post
+                    if n_post <= 50000
+                    else rng.choice(post, 50000, replace=False)
+                )
+                u_res = scipy_stats.mannwhitneyu(
+                    post_s, pre_s, alternative="two-sided"
+                )
                 u_p = float(u_res.pvalue)
             except Exception:
                 pass
 
-        # Pre vs Post monthly linear trend slopes (units per year)
         slope_pre = slope_post = np.nan
         agg = aggregate_time_series(df, metric, freq="MS", min_per_bin=5)
         if not agg.empty:
             for side, is_post in (("pre", False), ("post", True)):
-                sub_a = agg[agg.index >= cutoff_ts] if is_post else agg[agg.index < cutoff_ts]
+                sub_a = (
+                    agg[agg.index >= cutoff_ts]
+                    if is_post
+                    else agg[agg.index < cutoff_ts]
+                )
                 if len(sub_a) >= 4:
-                    x_years = (sub_a.index - cutoff_ts).days.to_numpy(dtype=np.float64) / 365.25
+                    x_years = (sub_a.index - cutoff_ts).days.to_numpy(
+                        dtype=np.float64
+                    ) / 365.25
                     y_vals = sub_a["mean"].to_numpy(dtype=np.float64)
                     try:
                         slope = float(np.polyfit(x_years, y_vals, 1)[0])
@@ -498,23 +705,31 @@ def compute_before_after_stats(
                 "sd_post": round(sd_post, 5),
                 "median_post": round(med_post, 5),
                 "diff_post_minus_pre": round(diff, 5),
-                "pct_change": round(pct_change, 3) if not math.isnan(pct_change) else np.nan,
+                "pct_change": round(pct_change, 3)
+                if not math.isnan(pct_change)
+                else np.nan,
                 "cohens_d": round(cohens_d, 4),
                 "cohens_d_ci95_low": round(d_ci_low, 4),
                 "cohens_d_ci95_high": round(d_ci_high, 4),
                 "welch_t": round(t_stat, 4) if not math.isnan(t_stat) else np.nan,
                 "welch_p": p_welch,
                 "mannwhitney_p": u_p,
-                "slope_pre_per_yr": round(slope_pre, 5) if not math.isnan(slope_pre) else np.nan,
-                "slope_post_per_yr": round(slope_post, 5) if not math.isnan(slope_post) else np.nan,
+                "slope_pre_per_yr": round(slope_pre, 5)
+                if not math.isnan(slope_pre)
+                else np.nan,
+                "slope_post_per_yr": round(slope_post, 5)
+                if not math.isnan(slope_post)
+                else np.nan,
             }
         )
 
     return pd.DataFrame(rows)
 
+
 # ---------------------------------------------------------------------------
 # Reusable Plotting Helpers & Stylometric Figures (01 - 07)
 # ---------------------------------------------------------------------------
+
 
 def _format_date_axis(ax: plt.Axes) -> None:
     locator = mdates.AutoDateLocator(minticks=4, maxticks=10)
@@ -522,7 +737,34 @@ def _format_date_axis(ax: plt.Axes) -> None:
     ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(locator))
 
 
-def _draw_cutoff(ax: plt.Axes, cutoff_ts: pd.Timestamp, label: bool = True) -> None:
+def _draw_milestones(
+    ax: plt.Axes,
+    milestones: Optional[Sequence[Dict[str, Any]]] = None,
+) -> None:
+    """Draw vertical lines for Grammarly, WriteLaTeX, Overleaf, and Claude Code milestones."""
+    if not milestones:
+        return
+    xlim = ax.get_xlim()
+    for ms in milestones:
+        ts = ms["ts"]
+        ts_num = mdates.date2num(ts)
+        if xlim[0] <= ts_num <= xlim[1]:
+            ax.axvline(
+                ts,
+                color=ms["color"],
+                linestyle=ms["linestyle"],
+                linewidth=1.3,
+                alpha=0.88,
+                zorder=4,
+            )
+
+
+def _draw_cutoff(
+    ax: plt.Axes,
+    cutoff_ts: pd.Timestamp,
+    milestones: Optional[Sequence[Dict[str, Any]]] = None,
+    label: bool = False,
+) -> None:
     ax.axvline(
         cutoff_ts,
         color=PALETTE["cutoff"],
@@ -535,7 +777,10 @@ def _draw_cutoff(ax: plt.Axes, cutoff_ts: pd.Timestamp, label: bool = True) -> N
     xlim = ax.get_xlim()
     cutoff_num = mdates.date2num(cutoff_ts)
     if xlim[1] > cutoff_num:
-        ax.axvspan(cutoff_num, xlim[1], color=PALETTE["cutoff"], alpha=0.045, zorder=0)
+        ax.axvspan(
+            cutoff_num, xlim[1], color=PALETTE["cutoff"], alpha=0.045, zorder=0
+        )
+    _draw_milestones(ax, milestones=milestones)
 
 
 def plot_metric_panel(
@@ -543,6 +788,7 @@ def plot_metric_panel(
     df: pd.DataFrame,
     metric: str,
     cutoff_ts: pd.Timestamp,
+    milestones: Optional[Sequence[Dict[str, Any]]] = None,
     freq: str = "MS",
     min_per_bin: int = 5,
     rolling_window: int = 3,
@@ -552,12 +798,17 @@ def plot_metric_panel(
     ylabel: Optional[str] = None,
     as_percent: bool = False,
 ) -> bool:
-    """Plot monthly/quarterly mean with 95% CI ribbon, rolling smooth, and segmented trend."""
+    """Plot monthly/quarterly mean with 95% CI ribbon, rolling smooth, segmented trend & milestones."""
     agg = aggregate_time_series(df, metric, freq=freq, min_per_bin=min_per_bin)
     if agg.empty:
         ax.text(
-            0.5, 0.5, f"No sufficient data\nfor '{metric}'",
-            ha="center", va="center", transform=ax.transAxes, color="#888888",
+            0.5,
+            0.5,
+            f"No sufficient data\nfor '{metric}'",
+            ha="center",
+            va="center",
+            transform=ax.transAxes,
+            color="#888888",
         )
         ax.set_title(title or METRIC_LABELS.get(metric, metric))
         return False
@@ -567,17 +818,44 @@ def plot_metric_panel(
     y = agg["mean"] * scale
     ci = agg["ci95"] * scale
 
-    ax.fill_between(x, y - ci, y + ci, color=color, alpha=0.16, linewidth=0, label="95% CI")
-    ax.plot(x, y, color=color, alpha=0.45, linewidth=1.1, marker="o", markersize=2.5, label="Monthly mean")
+    ax.fill_between(
+        x, y - ci, y + ci, color=color, alpha=0.16, linewidth=0, label="95% CI"
+    )
+    ax.plot(
+        x,
+        y,
+        color=color,
+        alpha=0.45,
+        linewidth=1.1,
+        marker="o",
+        markersize=2.5,
+        label="Monthly mean",
+    )
 
     if rolling_window > 1 and len(agg) >= rolling_window:
-        smooth = y.rolling(rolling_window, center=True, min_periods=max(1, rolling_window // 2)).mean()
-        ax.plot(x, smooth, color=color, linewidth=2.2, label=f"{rolling_window}-bin rolling")
+        smooth = (
+            y.rolling(
+                rolling_window,
+                center=True,
+                min_periods=max(1, rolling_window // 2),
+            )
+            .mean()
+        )
+        ax.plot(
+            x,
+            smooth,
+            color=color,
+            linewidth=2.2,
+            label=f"{rolling_window}-bin rolling",
+        )
 
-    # Pre / Post segmented linear fits (interrupted time-series visual check)
     if show_trend_lines:
         for is_post, lcolor in ((False, PALETTE["pre"]), (True, PALETTE["post"])):
-            sub = agg[agg.index >= cutoff_ts] if is_post else agg[agg.index < cutoff_ts]
+            sub = (
+                agg[agg.index >= cutoff_ts]
+                if is_post
+                else agg[agg.index < cutoff_ts]
+            )
             if len(sub) >= 4:
                 x_num = mdates.date2num(sub.index)
                 try:
@@ -593,15 +871,16 @@ def plot_metric_panel(
                 except Exception:
                     pass
 
-    _draw_cutoff(ax, cutoff_ts, label=False)
     _format_date_axis(ax)
+    _draw_cutoff(ax, cutoff_ts, milestones=milestones, label=False)
 
     ax.set_title(title or METRIC_LABELS.get(metric, metric))
-    ax.set_ylabel(ylabel or ("%" if as_percent else METRIC_LABELS.get(metric, metric)))
+    ax.set_ylabel(
+        ylabel or ("%" if as_percent else METRIC_LABELS.get(metric, metric))
+    )
     if as_percent:
         ax.yaxis.set_major_formatter(mticker.FormatStrFormatter("%.1f%%"))
 
-    # Compact pre vs post mean annotation box
     pre_vals = df.loc[df["month_ts"] < cutoff_ts, metric].dropna() * scale
     post_vals = df.loc[df["month_ts"] >= cutoff_ts, metric].dropna() * scale
     if len(pre_vals) >= 5 and len(post_vals) >= 5:
@@ -610,17 +889,36 @@ def plot_metric_panel(
         unit = "%" if as_percent else ""
         note = f"Pre: {pre_vals.mean():.2f}{unit} | Post: {post_vals.mean():.2f}{unit} ({sign}{delta:.2f}{unit})"
         ax.text(
-            0.02, 0.96, note,
+            0.02,
+            0.96,
+            note,
             transform=ax.transAxes,
             fontsize=8.0,
             va="top",
             ha="left",
-            bbox={"boxstyle": "round,pad=0.25", "facecolor": "white", "edgecolor": "#dddddd", "alpha": 0.88},
+            bbox={
+                "boxstyle": "round,pad=0.25",
+                "facecolor": "white",
+                "edgecolor": "#dddddd",
+                "alpha": 0.88,
+            },
         )
     return True
 
 
-def _save_fig(fig: plt.Figure, out_dir: Path, filename: str, fmt: str = "png") -> Path:
+def _save_fig(
+    fig: plt.Figure,
+    out_dir: Path,
+    filename: str,
+    fmt: str = "png",
+    milestones: Optional[Sequence[Dict[str, Any]]] = None,
+    cutoff_ts: Optional[pd.Timestamp] = None,
+    include_key: bool = True,
+) -> Path:
+    if include_key and (milestones or cutoff_ts is not None):
+        _attach_figure_milestone_key(
+            fig, milestones=milestones, cutoff_ts=cutoff_ts
+        )
     out_path = out_dir / f"{filename}.{fmt}"
     fig.savefig(out_path, bbox_inches="tight")
     plt.close(fig)
@@ -634,10 +932,11 @@ def plot_01_overview_dashboard(
     cutoff_ts: pd.Timestamp,
     out_dir: Path,
     args: argparse.Namespace,
+    milestones: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> None:
     if df1 is None or df1.empty:
         return
-    fig, axes = plt.subplots(2, 3, figsize=(17, 9.5))
+    fig, axes = plt.subplots(2, 3, figsize=(17, 10.2))
     fig.suptitle(
         f"arXiv Longitudinal Overview — Pre vs Post {cutoff_ts.strftime('%Y-%m')} "
         f"(N = {len(df1):,} papers)",
@@ -655,35 +954,72 @@ def plot_01_overview_dashboard(
     ]
     for ax, data, col, clr, pct, custom_title in specs:
         plot_metric_panel(
-            ax, data, col, cutoff_ts,
-            freq=args.freq, min_per_bin=args.min_per_bin,
-            rolling_window=args.rolling, color=clr, as_percent=pct, title=custom_title,
+            ax,
+            data,
+            col,
+            cutoff_ts,
+            milestones=milestones,
+            freq=args.freq,
+            min_per_bin=args.min_per_bin,
+            rolling_window=args.rolling,
+            color=clr,
+            as_percent=pct,
+            title=custom_title,
         )
 
-    # Bottom-right: live reference validity if Pass 2 exists, otherwise offline ref count
     if df2 is not None and not df2.empty and "ref_validity_rate" in df2.columns:
         plot_metric_panel(
-            axes[1, 2], df2, "ref_validity_rate", cutoff_ts,
-            freq=args.freq, min_per_bin=max(3, args.min_per_bin // 2),
-            rolling_window=args.rolling, color="#2e7d32", as_percent=True,
+            axes[1, 2],
+            df2,
+            "ref_validity_rate",
+            cutoff_ts,
+            milestones=milestones,
+            freq=args.freq,
+            min_per_bin=max(3, args.min_per_bin // 2),
+            rolling_window=args.rolling,
+            color="#2e7d32",
+            as_percent=True,
             title=f"Live Reference Validity Rate (Pass 2, N={len(df2):,})",
         )
     else:
         plot_metric_panel(
-            axes[1, 2], df1, "ref_count", cutoff_ts,
-            freq=args.freq, min_per_bin=args.min_per_bin,
-            rolling_window=args.rolling, color="#2e7d32", as_percent=False,
+            axes[1, 2],
+            df1,
+            "ref_count",
+            cutoff_ts,
+            milestones=milestones,
+            freq=args.freq,
+            min_per_bin=args.min_per_bin,
+            rolling_window=args.rolling,
+            color="#2e7d32",
+            as_percent=False,
         )
 
-    fig.tight_layout()
-    _save_fig(fig, out_dir, "01_overview_dashboard", args.format)
+    fig.tight_layout(rect=[0, 0.06, 1, 1])
+    _save_fig(
+        fig,
+        out_dir,
+        "01_overview_dashboard",
+        args.format,
+        milestones=milestones,
+        cutoff_ts=cutoff_ts,
+    )
 
 
 def plot_02_readability(
-    df1: pd.DataFrame, cutoff_ts: pd.Timestamp, out_dir: Path, args: argparse.Namespace
+    df1: pd.DataFrame,
+    cutoff_ts: pd.Timestamp,
+    out_dir: Path,
+    args: argparse.Namespace,
+    milestones: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> None:
-    fig, axes = plt.subplots(2, 2, figsize=(14, 9))
-    fig.suptitle("Readability Indices Over Time (Body Text)", fontsize=13.5, fontweight="bold", y=1.01)
+    fig, axes = plt.subplots(2, 2, figsize=(14, 9.7))
+    fig.suptitle(
+        "Readability Indices Over Time (Body Text)",
+        fontsize=13.5,
+        fontweight="bold",
+        y=1.01,
+    )
     metrics = [
         ("fre", PALETTE["primary"]),
         ("fkgl", PALETTE["secondary"]),
@@ -692,18 +1028,41 @@ def plot_02_readability(
     ]
     for ax, (m, clr) in zip(axes.flat, metrics):
         plot_metric_panel(
-            ax, df1, m, cutoff_ts, freq=args.freq,
-            min_per_bin=args.min_per_bin, rolling_window=args.rolling, color=clr,
+            ax,
+            df1,
+            m,
+            cutoff_ts,
+            milestones=milestones,
+            freq=args.freq,
+            min_per_bin=args.min_per_bin,
+            rolling_window=args.rolling,
+            color=clr,
         )
-    fig.tight_layout()
-    _save_fig(fig, out_dir, "02_readability_trends", args.format)
+    fig.tight_layout(rect=[0, 0.06, 1, 1])
+    _save_fig(
+        fig,
+        out_dir,
+        "02_readability_trends",
+        args.format,
+        milestones=milestones,
+        cutoff_ts=cutoff_ts,
+    )
 
 
 def plot_03_lexical_diversity_and_entropy(
-    df1: pd.DataFrame, cutoff_ts: pd.Timestamp, out_dir: Path, args: argparse.Namespace
+    df1: pd.DataFrame,
+    cutoff_ts: pd.Timestamp,
+    out_dir: Path,
+    args: argparse.Namespace,
+    milestones: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> None:
-    fig, axes = plt.subplots(2, 3, figsize=(16.5, 9))
-    fig.suptitle("Lexical Diversity & Information Density Over Time", fontsize=13.5, fontweight="bold", y=1.01)
+    fig, axes = plt.subplots(2, 3, figsize=(16.5, 9.7))
+    fig.suptitle(
+        "Lexical Diversity & Information Density Over Time",
+        fontsize=13.5,
+        fontweight="bold",
+        y=1.01,
+    )
     metrics = [
         ("mattr_100", PALETTE["primary"], False),
         ("yules_k", PALETTE["secondary"], False),
@@ -714,19 +1073,42 @@ def plot_03_lexical_diversity_and_entropy(
     ]
     for ax, (m, clr, pct) in zip(axes.flat, metrics):
         plot_metric_panel(
-            ax, df1, m, cutoff_ts, freq=args.freq,
-            min_per_bin=args.min_per_bin, rolling_window=args.rolling,
-            color=clr, as_percent=pct,
+            ax,
+            df1,
+            m,
+            cutoff_ts,
+            milestones=milestones,
+            freq=args.freq,
+            min_per_bin=args.min_per_bin,
+            rolling_window=args.rolling,
+            color=clr,
+            as_percent=pct,
         )
-    fig.tight_layout()
-    _save_fig(fig, out_dir, "03_lexical_diversity_and_entropy", args.format)
+    fig.tight_layout(rect=[0, 0.06, 1, 1])
+    _save_fig(
+        fig,
+        out_dir,
+        "03_lexical_diversity_and_entropy",
+        args.format,
+        milestones=milestones,
+        cutoff_ts=cutoff_ts,
+    )
 
 
 def plot_04_sentence_and_burstiness(
-    df1: pd.DataFrame, cutoff_ts: pd.Timestamp, out_dir: Path, args: argparse.Namespace
+    df1: pd.DataFrame,
+    cutoff_ts: pd.Timestamp,
+    out_dir: Path,
+    args: argparse.Namespace,
+    milestones: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> None:
-    fig, axes = plt.subplots(2, 2, figsize=(14, 9))
-    fig.suptitle("Sentence Structure, Complexity & Burstiness Over Time", fontsize=13.5, fontweight="bold", y=1.01)
+    fig, axes = plt.subplots(2, 2, figsize=(14, 9.7))
+    fig.suptitle(
+        "Sentence Structure, Complexity & Burstiness Over Time",
+        fontsize=13.5,
+        fontweight="bold",
+        y=1.01,
+    )
     metrics = [
         ("avg_sentence_length", PALETTE["primary"], False),
         ("sentence_length_std", PALETTE["secondary"], False),
@@ -735,19 +1117,42 @@ def plot_04_sentence_and_burstiness(
     ]
     for ax, (m, clr, pct) in zip(axes.flat, metrics):
         plot_metric_panel(
-            ax, df1, m, cutoff_ts, freq=args.freq,
-            min_per_bin=args.min_per_bin, rolling_window=args.rolling,
-            color=clr, as_percent=pct,
+            ax,
+            df1,
+            m,
+            cutoff_ts,
+            milestones=milestones,
+            freq=args.freq,
+            min_per_bin=args.min_per_bin,
+            rolling_window=args.rolling,
+            color=clr,
+            as_percent=pct,
         )
-    fig.tight_layout()
-    _save_fig(fig, out_dir, "04_sentence_structure_and_burstiness", args.format)
+    fig.tight_layout(rect=[0, 0.06, 1, 1])
+    _save_fig(
+        fig,
+        out_dir,
+        "04_sentence_structure_and_burstiness",
+        args.format,
+        milestones=milestones,
+        cutoff_ts=cutoff_ts,
+    )
 
 
 def plot_05_voice_stance_punctuation(
-    df1: pd.DataFrame, cutoff_ts: pd.Timestamp, out_dir: Path, args: argparse.Namespace
+    df1: pd.DataFrame,
+    cutoff_ts: pd.Timestamp,
+    out_dir: Path,
+    args: argparse.Namespace,
+    milestones: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> None:
-    fig, axes = plt.subplots(2, 3, figsize=(16.5, 9.2))
-    fig.suptitle("Voice, Epistemic Stance & Punctuation Habits Over Time", fontsize=13.5, fontweight="bold", y=1.01)
+    fig, axes = plt.subplots(2, 3, figsize=(16.5, 9.9))
+    fig.suptitle(
+        "Voice, Epistemic Stance & Punctuation Habits Over Time",
+        fontsize=13.5,
+        fontweight="bold",
+        y=1.01,
+    )
     metrics = [
         ("passive_voice_ratio", PALETTE["primary"], True),
         ("first_person_plural_per_1k", PALETTE["tertiary"], False),
@@ -758,25 +1163,49 @@ def plot_05_voice_stance_punctuation(
     ]
     for ax, (m, clr, pct) in zip(axes.flat, metrics):
         plot_metric_panel(
-            ax, df1, m, cutoff_ts, freq=args.freq,
-            min_per_bin=args.min_per_bin, rolling_window=args.rolling,
-            color=clr, as_percent=pct,
+            ax,
+            df1,
+            m,
+            cutoff_ts,
+            milestones=milestones,
+            freq=args.freq,
+            min_per_bin=args.min_per_bin,
+            rolling_window=args.rolling,
+            color=clr,
+            as_percent=pct,
         )
-    fig.tight_layout()
-    _save_fig(fig, out_dir, "05_voice_stance_and_punctuation", args.format)
+    fig.tight_layout(rect=[0, 0.06, 1, 1])
+    _save_fig(
+        fig,
+        out_dir,
+        "05_voice_stance_and_punctuation",
+        args.format,
+        milestones=milestones,
+        cutoff_ts=cutoff_ts,
+    )
 
 
 def plot_06_excess_vs_control_words(
-    df1: pd.DataFrame, cutoff_ts: pd.Timestamp, out_dir: Path, args: argparse.Namespace
+    df1: pd.DataFrame,
+    cutoff_ts: pd.Timestamp,
+    out_dir: Path,
+    args: argparse.Namespace,
+    milestones: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> None:
-    if not {"llm_excess_words_per_1k", "control_words_per_1k"}.issubset(df1.columns):
+    if not {"llm_excess_words_per_1k", "control_words_per_1k"}.issubset(
+        df1.columns
+    ):
         return
-    agg_ex = aggregate_time_series(df1, "llm_excess_words_per_1k", freq=args.freq, min_per_bin=args.min_per_bin)
-    agg_ct = aggregate_time_series(df1, "control_words_per_1k", freq=args.freq, min_per_bin=args.min_per_bin)
+    agg_ex = aggregate_time_series(
+        df1, "llm_excess_words_per_1k", freq=args.freq, min_per_bin=args.min_per_bin
+    )
+    agg_ct = aggregate_time_series(
+        df1, "control_words_per_1k", freq=args.freq, min_per_bin=args.min_per_bin
+    )
     if agg_ex.empty or agg_ct.empty:
         return
 
-    fig, axes = plt.subplots(1, 3, figsize=(17, 5.2))
+    fig, axes = plt.subplots(1, 3, figsize=(17, 6.0))
     fig.suptitle(
         "LLM Excess-Word Lexicon vs Neutral Academic Control Lexicon (Placebo Check)",
         fontsize=13,
@@ -784,44 +1213,83 @@ def plot_06_excess_vs_control_words(
         y=1.02,
     )
 
-    # Panel A: Excess words raw rate
     plot_metric_panel(
-        axes[0], df1, "llm_excess_words_per_1k", cutoff_ts,
-        freq=args.freq, min_per_bin=args.min_per_bin,
-        rolling_window=args.rolling, color=PALETTE["accent"],
+        axes[0],
+        df1,
+        "llm_excess_words_per_1k",
+        cutoff_ts,
+        milestones=milestones,
+        freq=args.freq,
+        min_per_bin=args.min_per_bin,
+        rolling_window=args.rolling,
+        color=PALETTE["accent"],
     )
 
-    # Panel B: Control words raw rate
     plot_metric_panel(
-        axes[1], df1, "control_words_per_1k", cutoff_ts,
-        freq=args.freq, min_per_bin=args.min_per_bin,
-        rolling_window=args.rolling, color=PALETTE["primary"],
+        axes[1],
+        df1,
+        "control_words_per_1k",
+        cutoff_ts,
+        milestones=milestones,
+        freq=args.freq,
+        min_per_bin=args.min_per_bin,
+        rolling_window=args.rolling,
+        color=PALETTE["primary"],
     )
 
-    # Panel C: Both indexed to pre-cutoff mean = 100
     ax = axes[2]
     pre_ex = agg_ex.loc[agg_ex.index < cutoff_ts, "mean"].mean()
     pre_ct = agg_ct.loc[agg_ct.index < cutoff_ts, "mean"].mean()
     if pd.notna(pre_ex) and pre_ex > 0 and pd.notna(pre_ct) and pre_ct > 0:
         idx_ex = 100.0 * agg_ex["mean"] / pre_ex
         idx_ct = 100.0 * agg_ct["mean"] / pre_ct
-        ax.plot(agg_ex.index, idx_ex, color=PALETTE["accent"], linewidth=2.1, label="LLM Excess Lexicon (Pre=100)")
-        ax.plot(agg_ct.index, idx_ct, color=PALETTE["primary"], linewidth=2.1, label="Neutral Control Lexicon (Pre=100)")
+        ax.plot(
+            agg_ex.index,
+            idx_ex,
+            color=PALETTE["accent"],
+            linewidth=2.1,
+            label="LLM Excess Lexicon (Pre=100)",
+        )
+        ax.plot(
+            agg_ct.index,
+            idx_ct,
+            color=PALETTE["primary"],
+            linewidth=2.1,
+            label="Neutral Control Lexicon (Pre=100)",
+        )
         ax.axhline(100.0, color="#888888", linestyle=":", linewidth=1.0)
-        _draw_cutoff(ax, cutoff_ts, label=True)
         _format_date_axis(ax)
+        _draw_cutoff(ax, cutoff_ts, milestones=milestones, label=False)
         ax.set_title("Indexed Trajectory (Pre-Cutoff Mean = 100)")
         ax.set_ylabel("Index (Pre-Cutoff = 100)")
         ax.legend(loc="upper left")
     else:
-        ax.text(0.5, 0.5, "Insufficient pre-cutoff baseline", ha="center", va="center", transform=ax.transAxes)
+        ax.text(
+            0.5,
+            0.5,
+            "Insufficient pre-cutoff baseline",
+            ha="center",
+            va="center",
+            transform=ax.transAxes,
+        )
 
-    fig.tight_layout()
-    _save_fig(fig, out_dir, "06_llm_excess_vs_control_words", args.format)
+    fig.tight_layout(rect=[0, 0.08, 1, 1])
+    _save_fig(
+        fig,
+        out_dir,
+        "06_llm_excess_vs_control_words",
+        args.format,
+        milestones=milestones,
+        cutoff_ts=cutoff_ts,
+    )
 
 
 def plot_07_body_vs_abstract_control(
-    df1: pd.DataFrame, cutoff_ts: pd.Timestamp, out_dir: Path, args: argparse.Namespace
+    df1: pd.DataFrame,
+    cutoff_ts: pd.Timestamp,
+    out_dir: Path,
+    args: argparse.Namespace,
+    milestones: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> None:
     pairs = [
         ("fre", "abstract_fre", "Flesch Reading Ease (FRE)", False),
@@ -829,7 +1297,7 @@ def plot_07_body_vs_abstract_control(
         ("mattr_100", "abstract_mattr_100", "Lexical Diversity (MATTR-100)", False),
         ("passive_voice_ratio", "abstract_passive_ratio", "Passive Voice Ratio", True),
     ]
-    fig, axes = plt.subplots(2, 2, figsize=(14.5, 9))
+    fig, axes = plt.subplots(2, 2, figsize=(14.5, 9.7))
     fig.suptitle(
         "Clean-Prose Robustness Check: Full Body vs Abstract-Only Parallel Metrics",
         fontsize=13.5,
@@ -839,42 +1307,80 @@ def plot_07_body_vs_abstract_control(
 
     for ax, (body_col, abs_col, title, as_pct) in zip(axes.flat, pairs):
         scale = 100.0 if as_pct else 1.0
-        agg_b = aggregate_time_series(df1, body_col, freq=args.freq, min_per_bin=args.min_per_bin)
-        agg_a = aggregate_time_series(df1, abs_col, freq=args.freq, min_per_bin=args.min_per_bin)
+        agg_b = aggregate_time_series(
+            df1, body_col, freq=args.freq, min_per_bin=args.min_per_bin
+        )
+        agg_a = aggregate_time_series(
+            df1, abs_col, freq=args.freq, min_per_bin=args.min_per_bin
+        )
 
         if not agg_b.empty:
-            yb = (agg_b["mean"] * scale).rolling(args.rolling, center=True, min_periods=1).mean()
-            ax.plot(agg_b.index, yb, color=PALETTE["primary"], linewidth=2.0, label="Full Body")
+            yb = (
+                (agg_b["mean"] * scale)
+                .rolling(args.rolling, center=True, min_periods=1)
+                .mean()
+            )
+            ax.plot(
+                agg_b.index,
+                yb,
+                color=PALETTE["primary"],
+                linewidth=2.0,
+                label="Full Body",
+            )
             ax.fill_between(
                 agg_b.index,
                 agg_b["mean"] * scale - agg_b["ci95"] * scale,
                 agg_b["mean"] * scale + agg_b["ci95"] * scale,
-                color=PALETTE["primary"], alpha=0.12, linewidth=0,
+                color=PALETTE["primary"],
+                alpha=0.12,
+                linewidth=0,
             )
         if not agg_a.empty:
-            ya = (agg_a["mean"] * scale).rolling(args.rolling, center=True, min_periods=1).mean()
-            ax.plot(agg_a.index, ya, color=PALETTE["secondary"], linewidth=2.0, linestyle="-.", label="Abstract Only")
+            ya = (
+                (agg_a["mean"] * scale)
+                .rolling(args.rolling, center=True, min_periods=1)
+                .mean()
+            )
+            ax.plot(
+                agg_a.index,
+                ya,
+                color=PALETTE["secondary"],
+                linewidth=2.0,
+                linestyle="-.",
+                label="Abstract Only",
+            )
             ax.fill_between(
                 agg_a.index,
                 agg_a["mean"] * scale - agg_a["ci95"] * scale,
                 agg_a["mean"] * scale + agg_a["ci95"] * scale,
-                color=PALETTE["secondary"], alpha=0.12, linewidth=0,
+                color=PALETTE["secondary"],
+                alpha=0.12,
+                linewidth=0,
             )
 
-        _draw_cutoff(ax, cutoff_ts, label=False)
         _format_date_axis(ax)
+        _draw_cutoff(ax, cutoff_ts, milestones=milestones, label=False)
         ax.set_title(title)
         ax.set_ylabel("%" if as_pct else title)
         if as_pct:
             ax.yaxis.set_major_formatter(mticker.FormatStrFormatter("%.1f%%"))
         ax.legend(loc="best")
 
-    fig.tight_layout()
-    _save_fig(fig, out_dir, "07_body_vs_abstract_control", args.format)
+    fig.tight_layout(rect=[0, 0.06, 1, 1])
+    _save_fig(
+        fig,
+        out_dir,
+        "07_body_vs_abstract_control",
+        args.format,
+        milestones=milestones,
+        cutoff_ts=cutoff_ts,
+    )
+
 
 # ---------------------------------------------------------------------------
 # Structure, Confounders, Discipline Stratification, Pass 2 & Effect Plots
 # ---------------------------------------------------------------------------
+
 
 def _top_discipline_groups(df: pd.DataFrame, max_groups: int = 6) -> List[str]:
     if "arxiv_primary_group" not in df.columns:
@@ -885,10 +1391,19 @@ def _top_discipline_groups(df: pd.DataFrame, max_groups: int = 6) -> List[str]:
 
 
 def plot_08_authorship_and_structure(
-    df1: pd.DataFrame, cutoff_ts: pd.Timestamp, out_dir: Path, args: argparse.Namespace
+    df1: pd.DataFrame,
+    cutoff_ts: pd.Timestamp,
+    out_dir: Path,
+    args: argparse.Namespace,
+    milestones: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> None:
-    fig, axes = plt.subplots(2, 3, figsize=(16.5, 9.2))
-    fig.suptitle("Authorship, Document Length & Structural Signals Over Time", fontsize=13.5, fontweight="bold", y=1.01)
+    fig, axes = plt.subplots(2, 3, figsize=(16.5, 9.9))
+    fig.suptitle(
+        "Authorship, Document Length & Structural Signals Over Time",
+        fontsize=13.5,
+        fontweight="bold",
+        y=1.01,
+    )
     specs = [
         ("author_count", PALETTE["primary"], False),
         ("page_count", PALETTE["secondary"], False),
@@ -899,18 +1414,36 @@ def plot_08_authorship_and_structure(
     ]
     for ax, (m, clr, pct) in zip(axes.flat, specs):
         plot_metric_panel(
-            ax, df1, m, cutoff_ts, freq=args.freq,
-            min_per_bin=args.min_per_bin, rolling_window=args.rolling,
-            color=clr, as_percent=pct,
+            ax,
+            df1,
+            m,
+            cutoff_ts,
+            milestones=milestones,
+            freq=args.freq,
+            min_per_bin=args.min_per_bin,
+            rolling_window=args.rolling,
+            color=clr,
+            as_percent=pct,
         )
-    fig.tight_layout()
-    _save_fig(fig, out_dir, "08_authorship_and_structure", args.format)
+    fig.tight_layout(rect=[0, 0.06, 1, 1])
+    _save_fig(
+        fig,
+        out_dir,
+        "08_authorship_and_structure",
+        args.format,
+        milestones=milestones,
+        cutoff_ts=cutoff_ts,
+    )
 
 
 def plot_09_confounders_and_discipline_mix(
-    df1: pd.DataFrame, cutoff_ts: pd.Timestamp, out_dir: Path, args: argparse.Namespace
+    df1: pd.DataFrame,
+    cutoff_ts: pd.Timestamp,
+    out_dir: Path,
+    args: argparse.Namespace,
+    milestones: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> None:
-    fig, axes = plt.subplots(2, 2, figsize=(15, 9.2))
+    fig, axes = plt.subplots(2, 2, figsize=(15, 9.9))
     fig.suptitle(
         "Confounder & Corpus-Health Diagnostics (Volume, Field Mix & Extraction Noise)",
         fontsize=13.5,
@@ -918,27 +1451,38 @@ def plot_09_confounders_and_discipline_mix(
         y=1.01,
     )
 
-    # Panel 1: Monthly paper counts
     ax0 = axes[0, 0]
     counts = df1.groupby("month_ts").size().sort_index()
-    ax0.bar(counts.index, counts.values, width=22, color=PALETTE["primary"], alpha=0.75)
-    _draw_cutoff(ax0, cutoff_ts, label=True)
+    ax0.bar(
+        counts.index,
+        counts.values,
+        width=22,
+        color=PALETTE["primary"],
+        alpha=0.75,
+        label="Papers / Month",
+    )
     _format_date_axis(ax0)
+    _draw_cutoff(ax0, cutoff_ts, milestones=milestones, label=False)
     ax0.set_title("Monthly Analyzed Paper Count")
     ax0.set_ylabel("Papers / Month")
     ax0.legend(loc="upper left")
 
-    # Panel 2: Discipline mix over time (stacked share)
     ax1 = axes[0, 1]
     top_groups = _top_discipline_groups(df1, max_groups=6)
     if top_groups:
         tmp = df1[["month_ts", "arxiv_primary_group"]].copy()
-        tmp["grp_clean"] = np.where(tmp["arxiv_primary_group"].isin(top_groups), tmp["arxiv_primary_group"], "other")
+        tmp["grp_clean"] = np.where(
+            tmp["arxiv_primary_group"].isin(top_groups),
+            tmp["arxiv_primary_group"],
+            "other",
+        )
         ct = pd.crosstab(tmp["month_ts"], tmp["grp_clean"])
         row_sums = ct.sum(axis=1)
         ct = ct[row_sums >= args.min_per_bin]
         shares = ct.div(ct.sum(axis=1), axis=0) * 100.0
-        cols_order = [g for g in top_groups if g in shares.columns] + (["other"] if "other" in shares.columns else [])
+        cols_order = [g for g in top_groups if g in shares.columns] + (
+            ["other"] if "other" in shares.columns else []
+        )
         shares = shares[cols_order]
         ax1.stackplot(
             shares.index,
@@ -947,36 +1491,66 @@ def plot_09_confounders_and_discipline_mix(
             colors=DISCIPLINE_COLORS[: len(shares.columns)],
             alpha=0.82,
         )
-        _draw_cutoff(ax1, cutoff_ts, label=False)
         _format_date_axis(ax1)
+        _draw_cutoff(ax1, cutoff_ts, milestones=milestones, label=False)
         ax1.set_ylim(0, 100)
         ax1.set_title("Discipline Share Over Time (Field-Mix Confounder)")
         ax1.set_ylabel("Share of Papers (%)")
         ax1.legend(loc="upper left", ncol=2, fontsize=8)
     else:
-        ax1.text(0.5, 0.5, "No arXiv category stamps parsed", ha="center", va="center", transform=ax1.transAxes)
+        ax1.text(
+            0.5,
+            0.5,
+            "No arXiv category stamps parsed",
+            ha="center",
+            va="center",
+            transform=ax1.transAxes,
+        )
         ax1.set_title("Discipline Share Over Time")
 
-    # Panel 3: Alpha char ratio
     plot_metric_panel(
-        axes[1, 0], df1, "alpha_char_ratio", cutoff_ts,
-        freq=args.freq, min_per_bin=args.min_per_bin,
-        rolling_window=args.rolling, color=PALETTE["tertiary"], as_percent=True,
+        axes[1, 0],
+        df1,
+        "alpha_char_ratio",
+        cutoff_ts,
+        milestones=milestones,
+        freq=args.freq,
+        min_per_bin=args.min_per_bin,
+        rolling_window=args.rolling,
+        color=PALETTE["tertiary"],
+        as_percent=True,
     )
 
-    # Panel 4: Single-char token ratio (math/OCR noise proxy)
     plot_metric_panel(
-        axes[1, 1], df1, "single_char_token_ratio", cutoff_ts,
-        freq=args.freq, min_per_bin=args.min_per_bin,
-        rolling_window=args.rolling, color=PALETTE["secondary"], as_percent=True,
+        axes[1, 1],
+        df1,
+        "single_char_token_ratio",
+        cutoff_ts,
+        milestones=milestones,
+        freq=args.freq,
+        min_per_bin=args.min_per_bin,
+        rolling_window=args.rolling,
+        color=PALETTE["secondary"],
+        as_percent=True,
     )
 
-    fig.tight_layout()
-    _save_fig(fig, out_dir, "09_confounders_and_discipline_mix", args.format)
+    fig.tight_layout(rect=[0, 0.06, 1, 1])
+    _save_fig(
+        fig,
+        out_dir,
+        "09_confounders_and_discipline_mix",
+        args.format,
+        milestones=milestones,
+        cutoff_ts=cutoff_ts,
+    )
 
 
 def plot_10_discipline_stratified_trends(
-    df1: pd.DataFrame, cutoff_ts: pd.Timestamp, out_dir: Path, args: argparse.Namespace
+    df1: pd.DataFrame,
+    cutoff_ts: pd.Timestamp,
+    out_dir: Path,
+    args: argparse.Namespace,
+    milestones: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> None:
     top_groups = _top_discipline_groups(df1, max_groups=5)
     if len(top_groups) < 2:
@@ -988,7 +1562,7 @@ def plot_10_discipline_stratified_trends(
         ("llm_excess_words_per_1k", "LLM Excess Words / 1k words", False),
         ("passive_voice_ratio", "Passive Voice Ratio (%)", True),
     ]
-    fig, axes = plt.subplots(2, 2, figsize=(15, 9.2))
+    fig, axes = plt.subplots(2, 2, figsize=(15, 9.9))
     fig.suptitle(
         "Field-Mix Control: Key Stylometric Trends Stratified by Primary arXiv Discipline",
         fontsize=13.5,
@@ -1001,12 +1575,19 @@ def plot_10_discipline_stratified_trends(
         plotted = False
         for idx, grp in enumerate(top_groups):
             sub = df1[df1["arxiv_primary_group"] == grp]
-            agg = aggregate_time_series(sub, metric, freq=args.freq, min_per_bin=max(3, args.min_per_bin // 2))
+            agg = aggregate_time_series(
+                sub, metric, freq=args.freq, min_per_bin=max(3, args.min_per_bin // 2)
+            )
             if agg.empty:
                 continue
-            y = (agg["mean"] * scale).rolling(args.rolling, center=True, min_periods=1).mean()
+            y = (
+                (agg["mean"] * scale)
+                .rolling(args.rolling, center=True, min_periods=1)
+                .mean()
+            )
             ax.plot(
-                agg.index, y,
+                agg.index,
+                y,
                 color=DISCIPLINE_COLORS[idx % len(DISCIPLINE_COLORS)],
                 linewidth=2.0,
                 label=f"{grp} (n={len(sub):,})",
@@ -1014,25 +1595,48 @@ def plot_10_discipline_stratified_trends(
             plotted = True
 
         if plotted:
-            _draw_cutoff(ax, cutoff_ts, label=False)
             _format_date_axis(ax)
+            _draw_cutoff(ax, cutoff_ts, milestones=milestones, label=False)
             ax.legend(loc="best", fontsize=8.2)
             if as_pct:
                 ax.yaxis.set_major_formatter(mticker.FormatStrFormatter("%.1f%%"))
         else:
-            ax.text(0.5, 0.5, "Insufficient stratified data", ha="center", va="center", transform=ax.transAxes)
+            ax.text(
+                0.5,
+                0.5,
+                "Insufficient stratified data",
+                ha="center",
+                va="center",
+                transform=ax.transAxes,
+            )
         ax.set_title(title)
         ax.set_ylabel("%" if as_pct else title)
 
-    fig.tight_layout()
-    _save_fig(fig, out_dir, "10_discipline_stratified_trends", args.format)
+    fig.tight_layout(rect=[0, 0.06, 1, 1])
+    _save_fig(
+        fig,
+        out_dir,
+        "10_discipline_stratified_trends",
+        args.format,
+        milestones=milestones,
+        cutoff_ts=cutoff_ts,
+    )
 
 
 def plot_11_offline_references(
-    df1: pd.DataFrame, cutoff_ts: pd.Timestamp, out_dir: Path, args: argparse.Namespace
+    df1: pd.DataFrame,
+    cutoff_ts: pd.Timestamp,
+    out_dir: Path,
+    args: argparse.Namespace,
+    milestones: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> None:
-    fig, axes = plt.subplots(2, 3, figsize=(16.5, 9.2))
-    fig.suptitle("Offline Reference Volume, Recency & Structural Flags (Pass 1)", fontsize=13.5, fontweight="bold", y=1.01)
+    fig, axes = plt.subplots(2, 3, figsize=(16.5, 9.9))
+    fig.suptitle(
+        "Offline Reference Volume, Recency & Structural Flags (Pass 1)",
+        fontsize=13.5,
+        fontweight="bold",
+        y=1.01,
+    )
     specs = [
         ("ref_count", PALETTE["primary"], False),
         ("ref_mean_age", PALETTE["secondary"], False),
@@ -1043,18 +1647,36 @@ def plot_11_offline_references(
     ]
     for ax, (m, clr, pct) in zip(axes.flat, specs):
         plot_metric_panel(
-            ax, df1, m, cutoff_ts, freq=args.freq,
-            min_per_bin=args.min_per_bin, rolling_window=args.rolling,
-            color=clr, as_percent=pct,
+            ax,
+            df1,
+            m,
+            cutoff_ts,
+            milestones=milestones,
+            freq=args.freq,
+            min_per_bin=args.min_per_bin,
+            rolling_window=args.rolling,
+            color=clr,
+            as_percent=pct,
         )
-    fig.tight_layout()
-    _save_fig(fig, out_dir, "11_offline_references_and_recency", args.format)
+    fig.tight_layout(rect=[0, 0.06, 1, 1])
+    _save_fig(
+        fig,
+        out_dir,
+        "11_offline_references_and_recency",
+        args.format,
+        milestones=milestones,
+        cutoff_ts=cutoff_ts,
+    )
 
 
 def plot_12_live_reference_validation(
-    df2: pd.DataFrame, cutoff_ts: pd.Timestamp, out_dir: Path, args: argparse.Namespace
+    df2: pd.DataFrame,
+    cutoff_ts: pd.Timestamp,
+    out_dir: Path,
+    args: argparse.Namespace,
+    milestones: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> None:
-    fig, axes = plt.subplots(2, 3, figsize=(16.5, 9.2))
+    fig, axes = plt.subplots(2, 3, figsize=(16.5, 9.9))
     fig.suptitle(
         f"Live Reference Validity Over Time (Pass 2: CrossRef + arXiv + OpenAlex, N = {len(df2):,})",
         fontsize=13.5,
@@ -1072,27 +1694,54 @@ def plot_12_live_reference_validation(
     ]
     for ax, (m, clr, pct) in zip(axes.flat, specs):
         plot_metric_panel(
-            ax, df2, m, cutoff_ts, freq=args.freq,
-            min_per_bin=min_bin, rolling_window=args.rolling,
-            color=clr, as_percent=pct,
+            ax,
+            df2,
+            m,
+            cutoff_ts,
+            milestones=milestones,
+            freq=args.freq,
+            min_per_bin=min_bin,
+            rolling_window=args.rolling,
+            color=clr,
+            as_percent=pct,
         )
-    fig.tight_layout()
-    _save_fig(fig, out_dir, "12_live_reference_validation", args.format)
+    fig.tight_layout(rect=[0, 0.06, 1, 1])
+    _save_fig(
+        fig,
+        out_dir,
+        "12_live_reference_validation",
+        args.format,
+        milestones=milestones,
+        cutoff_ts=cutoff_ts,
+    )
 
 
 def plot_13_reference_validation_by_discipline(
-    df2: pd.DataFrame, cutoff_ts: pd.Timestamp, out_dir: Path, args: argparse.Namespace
+    df2: pd.DataFrame,
+    cutoff_ts: pd.Timestamp,
+    out_dir: Path,
+    args: argparse.Namespace,
+    milestones: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> None:
     top_groups = _top_discipline_groups(df2, max_groups=5)
     if len(top_groups) < 2:
         return
 
-    fig, axes = plt.subplots(1, 2, figsize=(15, 5.5))
-    fig.suptitle("Live Reference Validity Stratified by Discipline (Pass 2)", fontsize=13.5, fontweight="bold", y=1.02)
+    fig, axes = plt.subplots(1, 2, figsize=(15, 6.2))
+    fig.suptitle(
+        "Live Reference Validity Stratified by Discipline (Pass 2)",
+        fontsize=13.5,
+        fontweight="bold",
+        y=1.02,
+    )
 
     panels = [
         (axes[0], "ref_validity_rate", "Overall Reference Validity Rate (%)"),
-        (axes[1], "has_any_invalid_ref", "Share of Papers with >=1 Unverified/Invalid Ref (%)"),
+        (
+            axes[1],
+            "has_any_invalid_ref",
+            "Share of Papers with >=1 Unverified/Invalid Ref (%)",
+        ),
     ]
     for ax, metric, title in panels:
         plotted = False
@@ -1101,30 +1750,53 @@ def plot_13_reference_validation_by_discipline(
             agg = aggregate_time_series(sub, metric, freq=args.freq, min_per_bin=3)
             if agg.empty:
                 continue
-            y = (agg["mean"] * 100.0).rolling(args.rolling, center=True, min_periods=1).mean()
+            y = (
+                (agg["mean"] * 100.0)
+                .rolling(args.rolling, center=True, min_periods=1)
+                .mean()
+            )
             ax.plot(
-                agg.index, y,
+                agg.index,
+                y,
                 color=DISCIPLINE_COLORS[idx % len(DISCIPLINE_COLORS)],
                 linewidth=2.0,
                 label=f"{grp} (n={len(sub):,})",
             )
             plotted = True
         if plotted:
-            _draw_cutoff(ax, cutoff_ts, label=False)
             _format_date_axis(ax)
+            _draw_cutoff(ax, cutoff_ts, milestones=milestones, label=False)
             ax.yaxis.set_major_formatter(mticker.FormatStrFormatter("%.1f%%"))
             ax.legend(loc="best")
         else:
-            ax.text(0.5, 0.5, "Insufficient stratified Pass 2 data", ha="center", va="center", transform=ax.transAxes)
+            ax.text(
+                0.5,
+                0.5,
+                "Insufficient stratified Pass 2 data",
+                ha="center",
+                va="center",
+                transform=ax.transAxes,
+            )
         ax.set_title(title)
         ax.set_ylabel("%")
 
-    fig.tight_layout()
-    _save_fig(fig, out_dir, "13_ref_validation_by_discipline", args.format)
+    fig.tight_layout(rect=[0, 0.08, 1, 1])
+    _save_fig(
+        fig,
+        out_dir,
+        "13_ref_validation_by_discipline",
+        args.format,
+        milestones=milestones,
+        cutoff_ts=cutoff_ts,
+    )
 
 
 def plot_14_joined_stylometry_vs_refs(
-    merged: pd.DataFrame, cutoff_ts: pd.Timestamp, out_dir: Path, args: argparse.Namespace
+    merged: pd.DataFrame,
+    cutoff_ts: pd.Timestamp,
+    out_dir: Path,
+    args: argparse.Namespace,
+    milestones: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> None:
     """
     Cross-pass diagnostic joining Pass 1 stylometrics with Pass 2 reference validity:
@@ -1134,7 +1806,7 @@ def plot_14_joined_stylometry_vs_refs(
     if merged is None or len(merged) < 30:
         return
 
-    fig, axes = plt.subplots(1, 2, figsize=(15, 5.6))
+    fig, axes = plt.subplots(1, 2, figsize=(15, 5.8))
     fig.suptitle(
         f"Cross-Pass Analysis: Stylometric Signals vs Live Reference Validity (Joined N = {len(merged):,})",
         fontsize=13,
@@ -1142,32 +1814,58 @@ def plot_14_joined_stylometry_vs_refs(
         y=1.02,
     )
 
-    # Panel 1: Binned LLM excess words vs ref_invalid_rate (Pre vs Post)
     ax0 = axes[0]
     if {"llm_excess_words_per_1k", "ref_invalid_rate"}.issubset(merged.columns):
-        sub = merged[["month_ts", "llm_excess_words_per_1k", "ref_invalid_rate"]].dropna().copy()
+        sub = (
+            merged[["month_ts", "llm_excess_words_per_1k", "ref_invalid_rate"]]
+            .dropna()
+            .copy()
+        )
         if len(sub) >= 30:
             bins = [-0.01, 0.0, 0.5, 1.5, 3.0, 1e9]
             labels = ["0", "0-0.5", "0.5-1.5", "1.5-3.0", ">3.0"]
-            sub["excess_bin"] = pd.cut(sub["llm_excess_words_per_1k"], bins=bins, labels=labels)
+            sub["excess_bin"] = pd.cut(
+                sub["llm_excess_words_per_1k"], bins=bins, labels=labels
+            )
 
             x_pos = np.arange(len(labels))
             width = 0.36
             for offset, label_era, mask, clr in (
-                (-width / 2, f"Pre {cutoff_ts.strftime('%Y-%m')}", sub["month_ts"] < cutoff_ts, PALETTE["pre"]),
-                (width / 2, f"Post {cutoff_ts.strftime('%Y-%m')}", sub["month_ts"] >= cutoff_ts, PALETTE["post"]),
+                (
+                    -width / 2,
+                    f"Pre {cutoff_ts.strftime('%Y-%m')}",
+                    sub["month_ts"] < cutoff_ts,
+                    PALETTE["pre"],
+                ),
+                (
+                    width / 2,
+                    f"Post {cutoff_ts.strftime('%Y-%m')}",
+                    sub["month_ts"] >= cutoff_ts,
+                    PALETTE["post"],
+                ),
             ):
                 era = sub[mask]
                 means, errs = [], []
                 for b in labels:
-                    vals = era.loc[era["excess_bin"] == b, "ref_invalid_rate"] * 100.0
+                    vals = (
+                        era.loc[era["excess_bin"] == b, "ref_invalid_rate"] * 100.0
+                    )
                     if len(vals) >= 5:
                         means.append(vals.mean())
                         errs.append(1.96 * vals.std() / math.sqrt(len(vals)))
                     else:
                         means.append(np.nan)
                         errs.append(0.0)
-                ax0.bar(x_pos + offset, means, width=width, yerr=errs, capsize=3, color=clr, alpha=0.82, label=label_era)
+                ax0.bar(
+                    x_pos + offset,
+                    means,
+                    width=width,
+                    yerr=errs,
+                    capsize=3,
+                    color=clr,
+                    alpha=0.82,
+                    label=label_era,
+                )
 
             ax0.set_xticks(x_pos)
             ax0.set_xticklabels(labels)
@@ -1177,14 +1875,31 @@ def plot_14_joined_stylometry_vs_refs(
             ax0.yaxis.set_major_formatter(mticker.FormatStrFormatter("%.1f%%"))
             ax0.legend(loc="best")
         else:
-            ax0.text(0.5, 0.5, "Insufficient joined rows", ha="center", va="center", transform=ax0.transAxes)
+            ax0.text(
+                0.5,
+                0.5,
+                "Insufficient joined rows",
+                ha="center",
+                va="center",
+                transform=ax0.transAxes,
+            )
 
-    # Panel 2: Spearman correlations with ref_invalid_rate
     ax1 = axes[1]
     candidate_cols = [
-        "llm_excess_words_per_1k", "fre", "fkgl", "mattr_100", "shannon_char_entropy",
-        "passive_voice_ratio", "sentence_length_std", "dash_per_1k", "hedging_per_1k",
-        "booster_per_1k", "author_count", "page_count", "ref_count", "ref_mean_age",
+        "llm_excess_words_per_1k",
+        "fre",
+        "fkgl",
+        "mattr_100",
+        "shannon_char_entropy",
+        "passive_voice_ratio",
+        "sentence_length_std",
+        "dash_per_1k",
+        "hedging_per_1k",
+        "booster_per_1k",
+        "author_count",
+        "page_count",
+        "ref_count",
+        "ref_mean_age",
     ]
     corrs: List[Tuple[str, float]] = []
     if "ref_invalid_rate" in merged.columns:
@@ -1192,7 +1907,11 @@ def plot_14_joined_stylometry_vs_refs(
             if col not in merged.columns:
                 continue
             pair = merged[[col, "ref_invalid_rate"]].dropna()
-            if len(pair) < 20 or pair[col].nunique() < 2 or pair["ref_invalid_rate"].nunique() < 2:
+            if (
+                len(pair) < 20
+                or pair[col].nunique() < 2
+                or pair["ref_invalid_rate"].nunique() < 2
+            ):
                 continue
             r = pair[col].corr(pair["ref_invalid_rate"], method="spearman")
             if pd.notna(r):
@@ -1211,31 +1930,70 @@ def plot_14_joined_stylometry_vs_refs(
         ax1.set_xlabel("Spearman Correlation (rho) with ref_invalid_rate")
         ax1.set_title("Which Paper Features Correlate with Invalid Refs?")
     else:
-        ax1.text(0.5, 0.5, "Insufficient variance for correlations", ha="center", va="center", transform=ax1.transAxes)
+        ax1.text(
+            0.5,
+            0.5,
+            "Insufficient variance for correlations",
+            ha="center",
+            va="center",
+            transform=ax1.transAxes,
+        )
 
     fig.tight_layout()
-    _save_fig(fig, out_dir, "14_stylometry_vs_ref_validity", args.format)
+    _save_fig(
+        fig,
+        out_dir,
+        "14_stylometry_vs_ref_validity",
+        args.format,
+        milestones=milestones,
+        cutoff_ts=cutoff_ts,
+        include_key=False,
+    )
 
 
 def plot_15_effect_size_forest(
-    stats_df: pd.DataFrame, cutoff_ts: pd.Timestamp, out_dir: Path, args: argparse.Namespace
+    stats_df: pd.DataFrame,
+    cutoff_ts: pd.Timestamp,
+    out_dir: Path,
+    args: argparse.Namespace,
+    milestones: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> None:
     """Horizontal forest plot of standardized Pre vs Post shifts (Cohen's d +/- 95% CI)."""
     if stats_df is None or stats_df.empty:
         return
 
     featured = [
-        "llm_excess_words_per_1k", "control_words_per_1k",
-        "fre", "fkgl", "cli", "fog",
-        "mattr_100", "yules_k", "shannon_char_entropy", "shannon_word_entropy",
-        "avg_sentence_length", "sentence_length_std",
-        "passive_voice_ratio", "first_person_plural_per_1k",
-        "hedging_per_1k", "booster_per_1k", "dash_per_1k", "semicolon_per_1k",
-        "abstract_fre", "abstract_mattr_100",
-        "author_count", "page_count", "has_code_url", "has_limitations_or_ethics",
-        "ref_count", "ref_mean_age",
-        "ref_validity_rate", "doi_valid_rate", "arxiv_valid_rate",
-        "entry_verified_rate", "has_any_invalid_ref",
+        "llm_excess_words_per_1k",
+        "control_words_per_1k",
+        "fre",
+        "fkgl",
+        "cli",
+        "fog",
+        "mattr_100",
+        "yules_k",
+        "shannon_char_entropy",
+        "shannon_word_entropy",
+        "avg_sentence_length",
+        "sentence_length_std",
+        "passive_voice_ratio",
+        "first_person_plural_per_1k",
+        "hedging_per_1k",
+        "booster_per_1k",
+        "dash_per_1k",
+        "semicolon_per_1k",
+        "abstract_fre",
+        "abstract_mattr_100",
+        "author_count",
+        "page_count",
+        "has_code_url",
+        "has_limitations_or_ethics",
+        "ref_count",
+        "ref_mean_age",
+        "ref_validity_rate",
+        "doi_valid_rate",
+        "arxiv_valid_rate",
+        "entry_verified_rate",
+        "has_any_invalid_ref",
     ]
     sub = stats_df[stats_df["metric"].isin(featured)].copy()
     if sub.empty:
@@ -1256,32 +2014,61 @@ def plot_15_effect_size_forest(
         ax.axvline(thresh, color="#cccccc", linewidth=0.7, linestyle=":")
 
     ax.errorbar(
-        d_vals, y, xerr=[err_low, err_high],
-        fmt="none", ecolor="#555555", elinewidth=1.2, capsize=2.5, zorder=3,
+        d_vals,
+        y,
+        xerr=[err_low, err_high],
+        fmt="none",
+        ecolor="#555555",
+        elinewidth=1.2,
+        capsize=2.5,
+        zorder=3,
     )
-    ax.scatter(d_vals, y, c=colors, s=48, zorder=4, edgecolors="white", linewidths=0.5)
+    ax.scatter(
+        d_vals,
+        y,
+        c=colors,
+        s=48,
+        zorder=4,
+        edgecolors="white",
+        linewidths=0.5,
+    )
 
     ax.set_yticks(y)
     ax.set_yticklabels(sub["label"], fontsize=8.8)
-    ax.set_xlabel(f"Standardized Effect Size: Cohen's d (Post minus Pre {cutoff_ts.strftime('%Y-%m')}, +/- 95% CI)")
-    ax.set_title(f"Before vs After {cutoff_ts.strftime('%Y-%m')} Shift Magnitude Across All Key Metrics")
+    ax.set_xlabel(
+        f"Standardized Effect Size: Cohen's d (Post minus Pre {cutoff_ts.strftime('%Y-%m')}, +/- 95% CI)"
+    )
+    ax.set_title(
+        f"Before vs After {cutoff_ts.strftime('%Y-%m')} Shift Magnitude Across All Key Metrics"
+    )
 
-    # Annotate exact d values on the right
     x_min, x_max = ax.get_xlim()
     pad = (x_max - x_min) * 0.02
     for yi, dv in zip(y, d_vals):
         sign = "+" if dv >= 0 else ""
         ha = "left" if dv >= 0 else "right"
         xpos = dv + pad if dv >= 0 else dv - pad
-        ax.text(xpos, yi, f"{sign}{dv:.2f}", va="center", ha=ha, fontsize=7.8, color="#333333")
+        ax.text(
+            xpos, yi, f"{sign}{dv:.2f}", va="center", ha=ha, fontsize=7.8, color="#333333"
+        )
 
     ax.set_xlim(x_min - pad * 4, x_max + pad * 4)
     fig.tight_layout()
-    _save_fig(fig, out_dir, "15_before_after_effect_sizes", args.format)
+    _save_fig(
+        fig,
+        out_dir,
+        "15_before_after_effect_sizes",
+        args.format,
+        milestones=milestones,
+        cutoff_ts=cutoff_ts,
+        include_key=False,
+    )
+
 
 # ---------------------------------------------------------------------------
 # Time-Series Export, Summary Report & CLI
 # ---------------------------------------------------------------------------
+
 
 def export_aggregated_timeseries(
     df1: Optional[pd.DataFrame],
@@ -1297,10 +2084,14 @@ def export_aggregated_timeseries(
         for metric in NUMERIC_METRICS_PASS1:
             if metric in ("pub_year", "pub_month"):
                 continue
-            agg = aggregate_time_series(df1, metric, freq=freq, min_per_bin=min_per_bin)
+            agg = aggregate_time_series(
+                df1, metric, freq=freq, min_per_bin=min_per_bin
+            )
             if agg.empty:
                 continue
-            tmp = agg.reset_index().rename(columns={"index": "period", "month_ts": "period"})
+            tmp = agg.reset_index().rename(
+                columns={"index": "period", "month_ts": "period"}
+            )
             if "period" not in tmp.columns:
                 tmp = tmp.rename(columns={tmp.columns[0]: "period"})
             tmp["source"] = "pass1"
@@ -1313,10 +2104,14 @@ def export_aggregated_timeseries(
         for metric in NUMERIC_METRICS_PASS2:
             if metric == "pub_year":
                 continue
-            agg = aggregate_time_series(df2, metric, freq=freq, min_per_bin=p2_min)
+            agg = aggregate_time_series(
+                df2, metric, freq=freq, min_per_bin=p2_min
+            )
             if agg.empty:
                 continue
-            tmp = agg.reset_index().rename(columns={"index": "period", "month_ts": "period"})
+            tmp = agg.reset_index().rename(
+                columns={"index": "period", "month_ts": "period"}
+            )
             if "period" not in tmp.columns:
                 tmp = tmp.rename(columns={tmp.columns[0]: "period"})
             tmp["source"] = "pass2"
@@ -1327,9 +2122,26 @@ def export_aggregated_timeseries(
     out_path = out_dir / "timeseries_aggregated.csv"
     if frames:
         combined = pd.concat(frames, ignore_index=True)
-        combined["period"] = pd.to_datetime(combined["period"]).dt.strftime("%Y-%m-%d")
-        cols = ["source", "metric", "label", "period", "count", "mean", "std", "sem", "ci95", "median", "q25", "q75"]
-        combined[[c for c in cols if c in combined.columns]].to_csv(out_path, index=False)
+        combined["period"] = pd.to_datetime(combined["period"]).dt.strftime(
+            "%Y-%m-%d"
+        )
+        cols = [
+            "source",
+            "metric",
+            "label",
+            "period",
+            "count",
+            "mean",
+            "std",
+            "sem",
+            "ci95",
+            "median",
+            "q25",
+            "q75",
+        ]
+        combined[[c for c in cols if c in combined.columns]].to_csv(
+            out_path, index=False
+        )
     return out_path
 
 
@@ -1364,16 +2176,24 @@ def write_summary_report(
             f"{d_max.strftime('%Y-%m') if pd.notna(d_max) else '?'})"
         )
     if merged is not None and not merged.empty:
-        lines.append(f"Joined rows : {len(merged):,} papers with both Pass 1 & Pass 2 data")
+        lines.append(
+            f"Joined rows : {len(merged):,} papers with both Pass 1 & Pass 2 data"
+        )
 
     if stats_df is not None and not stats_df.empty:
         lines.append("")
         lines.append("Top 15 Largest Pre- vs Post-Cutoff Shifts (by |Cohen's d|):")
         lines.append("-" * 78)
-        top = stats_df.reindex(stats_df["cohens_d"].abs().sort_values(ascending=False).index).head(15)
+        top = stats_df.reindex(
+            stats_df["cohens_d"].abs().sort_values(ascending=False).index
+        ).head(15)
         for _, row in top.iterrows():
             sign = "+" if row["cohens_d"] >= 0 else ""
-            pct = f"{row['pct_change']:+.1f}%" if pd.notna(row.get("pct_change")) else "n/a"
+            pct = (
+                f"{row['pct_change']:+.1f}%"
+                if pd.notna(row.get("pct_change"))
+                else "n/a"
+            )
             p_val = row.get("p_welch", np.nan)
             p_str = f"p={p_val:.2e}" if pd.notna(p_val) else "p=n/a"
             lines.append(
@@ -1468,6 +2288,43 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="Minimum number of papers required for a time bin to be plotted.",
     )
 
+    ms_g = parser.add_argument_group("Milestone Vertical Lines (YYYY-MM)")
+    ms_g.add_argument(
+        "--no-milestones",
+        action="store_true",
+        help="Disable milestone vertical lines and legend key.",
+    )
+    ms_g.add_argument(
+        "--grammarly-release",
+        type=str,
+        default="2009-07",
+        help="Grammarly release date (YYYY-MM).",
+    )
+    ms_g.add_argument(
+        "--grammarly-adoption",
+        type=str,
+        default="2016-01",
+        help="Grammarly wide adoption date (YYYY-MM).",
+    )
+    ms_g.add_argument(
+        "--writelatex-date",
+        type=str,
+        default="2014-01",
+        help="WriteLaTeX (writelatex.com) release date (YYYY-MM).",
+    )
+    ms_g.add_argument(
+        "--overleaf-date",
+        type=str,
+        default="2018-09",
+        help="Overleaf (overleaf.com) launch date (YYYY-MM).",
+    )
+    ms_g.add_argument(
+        "--claude-code-date",
+        type=str,
+        default="2025-02",
+        help="Anthropic first Claude Code model/release date (YYYY-MM).",
+    )
+
     filt_g = parser.add_argument_group("Quality & Discipline Filters")
     filt_g.add_argument(
         "--groups",
@@ -1501,9 +2358,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
     args = parser.parse_args(argv)
     if not args.metrics_csv and not args.refs_csv:
-        parser.error("Provide at least one of --metrics-csv (Pass 1) or --refs-csv (Pass 2).")
+        parser.error(
+            "Provide at least one of --metrics-csv (Pass 1) or --refs-csv (Pass 2)."
+        )
 
-    # Normalize frequency aliases
     if args.freq == "M":
         args.freq = "MS"
     elif args.freq == "Q":
@@ -1520,6 +2378,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     cutoff_ts = pd.to_datetime(args.cutoff_date[:7], format="%Y-%m")
+    milestones = build_milestones(args)
+
     groups_set = None
     if args.groups:
         groups_set = {g.strip().lower() for g in args.groups.split(",") if g.strip()}
@@ -1557,50 +2417,90 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     # 1. Compute before/after statistical tables
     stats_parts: List[pd.DataFrame] = []
     if df1 is not None and not df1.empty:
-        p1_metrics = [m for m in NUMERIC_METRICS_PASS1 if m not in ("pub_year", "pub_month")]
-        s1 = compute_before_after_stats(df1, p1_metrics, cutoff_ts, source_label="pass1")
+        p1_metrics = [
+            m for m in NUMERIC_METRICS_PASS1 if m not in ("pub_year", "pub_month")
+        ]
+        s1 = compute_before_after_stats(
+            df1, p1_metrics, cutoff_ts, source_label="pass1"
+        )
         if not s1.empty:
             stats_parts.append(s1)
     if df2 is not None and not df2.empty:
         p2_metrics = [m for m in NUMERIC_METRICS_PASS2 if m != "pub_year"]
-        s2 = compute_before_after_stats(df2, p2_metrics, cutoff_ts, source_label="pass2")
+        s2 = compute_before_after_stats(
+            df2, p2_metrics, cutoff_ts, source_label="pass2"
+        )
         if not s2.empty:
             stats_parts.append(s2)
 
-    stats_df = pd.concat(stats_parts, ignore_index=True) if stats_parts else pd.DataFrame()
+    stats_df = (
+        pd.concat(stats_parts, ignore_index=True) if stats_parts else pd.DataFrame()
+    )
     if not stats_df.empty:
         stats_path = out_dir / "before_after_stats.csv"
         stats_df.to_csv(stats_path, index=False)
         print(f"Saved statistical summary: {stats_path}")
 
     # 2. Export aggregated monthly/quarterly time series
-    ts_path = export_aggregated_timeseries(df1, df2, args.freq, args.min_per_bin, out_dir)
+    ts_path = export_aggregated_timeseries(
+        df1, df2, args.freq, args.min_per_bin, out_dir
+    )
     print(f"Saved aggregated time series: {ts_path}")
 
     # 3. Generate figures
     print(f"Generating figures in {out_dir.resolve()} ...")
     if df1 is not None and not df1.empty:
-        plot_01_overview_dashboard(df1, df2, cutoff_ts, out_dir, args)
-        plot_02_readability(df1, cutoff_ts, out_dir, args)
-        plot_03_lexical_diversity_and_entropy(df1, cutoff_ts, out_dir, args)
-        plot_04_sentence_and_burstiness(df1, cutoff_ts, out_dir, args)
-        plot_05_voice_stance_punctuation(df1, cutoff_ts, out_dir, args)
-        plot_06_excess_vs_control_words(df1, cutoff_ts, out_dir, args)
-        plot_07_body_vs_abstract_control(df1, cutoff_ts, out_dir, args)
-        plot_08_authorship_and_structure(df1, cutoff_ts, out_dir, args)
-        plot_09_confounders_and_discipline_mix(df1, cutoff_ts, out_dir, args)
-        plot_10_discipline_stratified_trends(df1, cutoff_ts, out_dir, args)
-        plot_11_offline_references(df1, cutoff_ts, out_dir, args)
+        plot_01_overview_dashboard(
+            df1, df2, cutoff_ts, out_dir, args, milestones=milestones
+        )
+        plot_02_readability(
+            df1, cutoff_ts, out_dir, args, milestones=milestones
+        )
+        plot_03_lexical_diversity_and_entropy(
+            df1, cutoff_ts, out_dir, args, milestones=milestones
+        )
+        plot_04_sentence_and_burstiness(
+            df1, cutoff_ts, out_dir, args, milestones=milestones
+        )
+        plot_05_voice_stance_punctuation(
+            df1, cutoff_ts, out_dir, args, milestones=milestones
+        )
+        plot_06_excess_vs_control_words(
+            df1, cutoff_ts, out_dir, args, milestones=milestones
+        )
+        plot_07_body_vs_abstract_control(
+            df1, cutoff_ts, out_dir, args, milestones=milestones
+        )
+        plot_08_authorship_and_structure(
+            df1, cutoff_ts, out_dir, args, milestones=milestones
+        )
+        plot_09_confounders_and_discipline_mix(
+            df1, cutoff_ts, out_dir, args, milestones=milestones
+        )
+        plot_10_discipline_stratified_trends(
+            df1, cutoff_ts, out_dir, args, milestones=milestones
+        )
+        plot_11_offline_references(
+            df1, cutoff_ts, out_dir, args, milestones=milestones
+        )
 
     if df2 is not None and not df2.empty:
-        plot_12_live_reference_validation(df2, cutoff_ts, out_dir, args)
-        plot_13_reference_validation_by_discipline(df2, cutoff_ts, out_dir, args)
+        plot_12_live_reference_validation(
+            df2, cutoff_ts, out_dir, args, milestones=milestones
+        )
+        plot_13_reference_validation_by_discipline(
+            df2, cutoff_ts, out_dir, args, milestones=milestones
+        )
 
     if merged is not None and not merged.empty:
-        plot_14_joined_stylometry_vs_refs(merged, cutoff_ts, out_dir, args)
+        plot_14_joined_stylometry_vs_refs(
+            merged, cutoff_ts, out_dir, args, milestones=milestones
+        )
 
     if not stats_df.empty:
-        plot_15_effect_size_forest(stats_df, cutoff_ts, out_dir, args)
+        plot_15_effect_size_forest(
+            stats_df, cutoff_ts, out_dir, args, milestones=milestones
+        )
 
     # 4. Write & print concise summary report
     write_summary_report(df1, df2, merged, stats_df, cutoff_ts, out_dir)
@@ -1609,4 +2509,3 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
 
 if __name__ == "__main__":
     main()
-
