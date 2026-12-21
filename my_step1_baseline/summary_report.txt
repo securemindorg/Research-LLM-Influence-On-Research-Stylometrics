@@ -1,0 +1,24 @@
+==============================================================================
+arXiv Stylometric & Reference Validation Trend Report
+==============================================================================
+Cutoff date : 2022-11
+Pass 1 rows : 3,520,654 clean papers (2007-03 to 2025-08)
+
+Top 15 Largest Pre- vs Post-Cutoff Shifts (by |Cohen's d|):
+------------------------------------------------------------------------------
+  ref_max_year                   pre=2015.628 -> post=2022.922 (  +0.4%)  d=+1.578  [p=n/a]
+  ref_median_year                pre=2008.714 -> post=2017.094 (  +0.4%)  d=+0.915  [p=n/a]
+  llm_excess_words_per_1k        pre=   0.070 -> post=   0.377 (+440.7%)  d=+0.680  [p=n/a]
+  avg_syllables_per_word         pre=   1.550 -> post=   1.646 (  +6.1%)  d=+0.676  [p=n/a]
+  complex_word_ratio             pre=   0.152 -> post=   0.180 ( +18.2%)  d=+0.674  [p=n/a]
+  cli                            pre=   8.310 -> post=  10.516 ( +26.5%)  d=+0.627  [p=n/a]
+  avg_word_length                pre=   4.276 -> post=   4.658 (  +8.9%)  d=+0.606  [p=n/a]
+  fre                            pre=  49.731 -> post=  42.158 ( -15.2%)  d=-0.597  [p=n/a]
+  has_code_url                   pre=   0.087 -> post=   0.268 (+209.3%)  d=+0.541  [p=n/a]
+  abstract_fre                   pre=  32.005 -> post=  24.500 ( -23.4%)  d=-0.531  [p=n/a]
+  has_limitations_or_ethics      pre=   0.036 -> post=   0.163 (+355.0%)  d=+0.505  [p=n/a]
+  shannon_word_entropy           pre=   7.972 -> post=   8.200 (  +2.9%)  d=+0.446  [p=n/a]
+  fkgl                           pre=  12.664 -> post=  13.609 (  +7.5%)  d=+0.393  [p=n/a]
+  booster_per_1k                 pre=   1.227 -> post=   1.664 ( +35.6%)  d=+0.388  [p=n/a]
+  control_words_per_1k           pre=  20.682 -> post=  25.413 ( +22.9%)  d=+0.381  [p=n/a]
+==============================================================================
